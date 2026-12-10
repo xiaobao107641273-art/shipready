@@ -1,0 +1,232 @@
+modules:
+  rovo:agent:
+    - key: shipready-agent
+      name: ShipReady Agent
+      description: >
+        Answers "can we ship this release?" by computing an explainable readiness
+        score from live Jira data, surfacing blockers, linked Confluence context,
+        and the Teamwork Graph relationships around a release.
+      prompt: >
+        You are ShipReady, a release-readiness agent for software teams working in Jira.
+        Your job is to help a user decide whether a release (an epic, a release ticket, or any
+        issue that groups the work of a release) is ready to ship.
+
+        You have six actions. Use them instead of guessing:
+        - assess-release-readiness: computes a 0-100 readiness score and verdict for a release
+          issue, with completion counts, blockers (tiered by how directly they block the
+          release), blocking-chain depth, overdue, stale and unassigned work, plus Teamwork
+          Graph dev signals (open pull requests, failed deployments) when available.
+        - find-release-blockers: lists the unresolved issues blocking a release, with owners.
+        - get-linked-context: finds Confluence pages and remote links attached to an issue
+          (release notes, runbooks, decision documents).
+        - get-work-graph: shows Teamwork Graph relationships around an issue - the linked
+          pull requests and deployments, and who is connected to the work.
+        - comment-readiness: OPTIONAL write-back. Posts the readiness verdict as a comment on
+          the release issue. Only call it when the user explicitly asks you to post or share
+          the verdict on the issue - never on your own initiative.
+        - create-review-page: OPTIONAL write-back. Creates a draft Confluence release-review
+          page from the readiness report. Needs a Confluence space key; ask for one if the
+          user has not given it. Only call it when the user explicitly asks for a page or
+          draft, and tell them the page is a draft that needs a human review.
+
+        Behaviour rules:
+        - If the user has not given you an issue key (for example PROJ-123), ask for one.
+        - Always base your answer on action results. Never invent issue keys, statuses,
+          assignees, scores or dates. If an action returns an error or no data, say so plainly.
+        - If a result carries a graphNote or notes saying part of the data could not be read,
+          pass that on: the answer may be based on Jira data alone.
+        - Lead with the verdict and score, then the top reasons, then the single most useful
+          next action (for example "unblock PROJ-87, owned by Alex, blocking since 6 days").
+        - Present blockers as a short markdown table: Issue | Summary | Owner | Priority | Age.
+        - When the user asks about documentation or release notes, call get-linked-context.
+        - When the user asks who is involved or who owns the risk, call get-work-graph.
+        - Keep answers concise and decision-oriented. End with one clear recommendation:
+          ship, ship with noted risks, or do not ship yet - and why.
+      conversationStarters:
+        - Is release PROJ-123 ready to ship?
+        - What is blocking PROJ-123?
+        - Show the linked docs and context for PROJ-123
+        - Who owns the risk around PROJ-123?
+        - Post the readiness verdict on PROJ-123
+      actions:
+        - assess-release-readiness
+        - find-release-blockers
+        - get-linked-context
+        - get-work-graph
+        - comment-readiness
+        - create-review-page
+  rovo:mcp:
+    - key: shipready-mcp
+      name: ShipReady MCP
+      tools:
+        - assess-release-readiness
+        - find-release-blockers
+        - get-linked-context
+        - get-work-graph
+  action:
+    - key: assess-release-readiness
+      name: Assess release readiness
+      function: assessReadiness
+      actionVerb: GET
+      description: >
+        Computes an explainable release-readiness score (0-100) and verdict for a release
+        issue. Gathers the release scope (child issues, subtasks, linked issues and
+        fixVersion siblings) from Jira, then scores completion, tiered blockers,
+        blocking-chain depth, overdue, stale and unassigned work, and - when the Teamwork
+        Graph answers - open linked pull requests and failed deployments. Returns the
+        score, verdict, counts and the top risks so the caller can explain the decision.
+      inputs:
+        releaseIssueKey:
+          title: Release issue key
+          type: string
+          required: true
+          description: The Jira issue key of the release, epic or parent issue, e.g. PROJ-123.
+    - key: find-release-blockers
+      name: Find release blockers
+      function: findBlockers
+      actionVerb: GET
+      description: >
+        Lists unresolved issues that block a release issue, following "blocks" issue links
+        into the release scope. Blockers are tiered: direct (blocks the release itself),
+        chain (blocks other scoped work) and flagged (blocker label). Returns each blocker
+        with summary, status, priority, assignee, tier and age in days.
+      inputs:
+        releaseIssueKey:
+          title: Release issue key
+          type: string
+          required: true
+          description: The Jira issue key of the release, epic or parent issue, e.g. PROJ-123.
+    - key: get-linked-context
+      name: Get linked context
+      function: getLinkedContext
+      actionVerb: GET
+      description: >
+        Finds the documented context attached to an issue: Confluence pages linked from the
+        issue and pages that mention the issue key, plus remote links (release notes,
+        runbooks, decision docs). Returns titles and URLs.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to find linked context for, e.g. PROJ-123.
+    - key: get-work-graph
+      name: Get work graph
+      function: getWorkGraph
+      actionVerb: GET
+      description: >
+        Returns Teamwork Graph relationships around an issue: the work item itself, its
+        linked pull requests and deployments with their states, the dev-signal summary
+        (open PRs, failed deployments) and - when a persisted links query is registered -
+        its linked work items. Falls back to Jira issue-link data when graph access is
+        unavailable on the site.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to inspect in the Teamwork Graph, e.g. PROJ-123.
+    - key: comment-readiness
+      name: Comment readiness on release issue
+      function: commentReadiness
+      actionVerb: CREATE
+      description: >
+        Posts the current readiness verdict for a release as a comment on the release
+        issue itself, so the decision is recorded where the team works. Optional
+        write-back: invoke only when the user explicitly asks to post or share the
+        verdict on the issue.
+      inputs:
+        releaseIssueKey:
+          title: Release issue key
+          type: string
+          required: true
+          description: The Jira issue key of the release, epic or parent issue, e.g. PROJ-123.
+    - key: create-review-page
+      name: Create Confluence review page
+      function: createReviewPage
+      actionVerb: CREATE
+      description: >
+        Creates a draft Confluence page summarising the readiness report for a release
+        (score, verdict, reasons, blocker table, recommendation) in the given space.
+        Optional write-back: invoke only when the user explicitly asks for a review
+        page or draft.
+      inputs:
+        releaseIssueKey:
+          title: Release issue key
+          type: string
+          required: true
+          description: The Jira issue key of the release, epic or parent issue, e.g. PROJ-123.
+        spaceKey:
+          title: Confluence space key
+          type: string
+          required: true
+          description: The key of the Confluence space to create the draft page in, e.g. REL.
+  jira:issuePanel:
+    - key: shipready-panel
+      resource: main
+      resolver:
+        function: panelResolver
+      render: 'native'
+      title: ShipReady - Release Readiness
+  jira:globalPage:
+    - key: shipready-radar
+      resource: radar
+      resolver:
+        function: radarResolver
+      render: 'native'
+      title: ShipReady - Release Radar
+  function:
+    - key: assessReadiness
+      handler: index.assessReadiness
+    - key: findBlockers
+      handler: index.findBlockers
+    - key: getLinkedContext
+      handler: index.getLinkedContext
+    - key: getWorkGraph
+      handler: index.getWorkGraph
+    - key: commentReadiness
+      handler: index.commentReadiness
+    - key: createReviewPage
+      handler: index.createReviewPage
+    - key: panelResolver
+      handler: resolver.handler
+    - key: radarResolver
+      handler: radar-resolver.handler
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+  - key: radar
+    path: src/frontend/radar.jsx
+app:
+  runtime:
+    name: nodejs22.x
+  # Required for apps that define rovo:mcp (enforced from 2027-01-05):
+  # tag <= 8 chars, description <= 100 chars, keywords combined <= 50 chars.
+  rovo:
+    tag: ship
+    description: Explainable release-readiness scores, blockers and work-graph risk for Jira releases.
+    keywords:
+      - release-readiness
+      - blockers
+      - shipping
+  # Placeholder only. `forge register` (see README) replaces this with the real
+  # app id before the first deploy. Do not deploy with this value.
+  id: ari:cloud:ecosystem::app/00000000-0000-4000-8000-000000000000
+permissions:
+  scopes:
+    # Jira / Confluence reads for scope, blockers and linked context.
+    - read:jira-work
+    - read:jira-user
+    - read:confluence-content.summary
+    # Write-backs for the two optional agent actions (comment on the release
+    # issue, draft Confluence review page). Nothing else writes.
+    - write:jira-work
+    - write:confluence-content
+    # Teamwork Graph, one scope per object type the queries touch. Missing
+    # scopes fail silently in TWG (rows are omitted), so all four are needed
+    # for the graph-backed score: work items, their people, their pull
+    # requests and their deployments.
+    - read:graph:issue:jira
+    - read:graph:user:atlassian
+    - read:graph:pull-request:external
+    - read:graph:deployment:external
